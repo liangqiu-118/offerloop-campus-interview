@@ -5,11 +5,14 @@ import {
   BREATH_GUIDE_TEXT,
   VOICE_PROFILES,
   VoiceRole,
+  cleanTextForSpeech,
   computeVoiceCacheKey,
 } from "@/lib/voice-config";
 import { AiConfig, InterviewerPersona } from "@/types/offerloop";
 
 const staticManifest = pregenManifest as Record<string, string>;
+const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
+const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === "true";
 
 export interface VoicePlayCallbacks {
   onLoading?: () => void;
@@ -108,7 +111,7 @@ class NeuralVoicePlayer {
     });
   }
 
-  /** Play interviewer speech: instant offline pregen MP3 -> session cache -> live /api/tts */
+  /** Play interviewer speech: instant offline pregen MP3 -> session cache -> live TTS */
   public async playSpeech(
     role: VoiceRole,
     text: string,
@@ -124,11 +127,16 @@ class NeuralVoicePlayer {
     const key = computeVoiceCacheKey(role, text);
     const cacheKey = useCustomTts ? `custom::${key}` : key;
 
-    // 1. Instant offline static pre-generated MP3 (when using built-in neural voice)
+    // 1. Instant offline static pre-generated MP3 (prefixed with BASE_PATH for GitHub Pages!)
     if (!useCustomTts) {
-      const staticUrl = staticManifest[key];
-      if (staticUrl) {
-        await this.playUrl(staticUrl, token, callbacks, role !== "breath");
+      const staticPath = staticManifest[key];
+      if (staticPath) {
+        await this.playUrl(
+          `${BASE_PATH}${staticPath}`,
+          token,
+          callbacks,
+          role !== "breath"
+        );
         return;
       }
     }
@@ -140,7 +148,43 @@ class NeuralVoicePlayer {
       return;
     }
 
-    // 3. Live synthesis via /api/tts
+    // 3. Static export mode (GitHub Pages): try direct custom Cloud TTS if configured, else quiet text mode
+    if (IS_STATIC_EXPORT) {
+      if (useCustomTts && aiConfig?.ttsApiKey?.trim()) {
+        callbacks?.onLoading?.();
+        try {
+          const baseUrl = (
+            aiConfig.ttsBaseUrl?.trim() || "https://api.openai.com/v1"
+          ).replace(/\/+$/, "");
+          const res = await fetch(`${baseUrl}/audio/speech`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${aiConfig.ttsApiKey.trim()}`,
+            },
+            body: JSON.stringify({
+              model: aiConfig.ttsModel?.trim() || "gpt-4o-mini-tts",
+              voice: aiConfig.ttsVoice?.trim() || "nova",
+              input: cleanTextForSpeech(text),
+              response_format: "mp3",
+            }),
+          });
+          if (res.ok && token === this.activeToken) {
+            const blob = await res.blob();
+            const objectUrl = URL.createObjectURL(blob);
+            this.blobCache.set(cacheKey, objectUrl);
+            await this.playUrl(objectUrl, token, callbacks, role !== "breath");
+            return;
+          }
+        } catch {
+          // Ignore and show gentle info
+        }
+      }
+      callbacks?.onEnd?.();
+      return;
+    }
+
+    // 4. Full-stack server mode: live synthesis via /api/tts
     callbacks?.onLoading?.();
     const abort = new AbortController();
     this.currentAbort = abort;
@@ -168,7 +212,7 @@ class NeuralVoicePlayer {
       if (token !== this.activeToken) return;
       if (!res.ok) {
         callbacks?.onEnd?.();
-        callbacks?.onError?.("当前处于离线状态，动态新回复将以文字形式展示");
+        callbacks?.onError?.("动态新回复将以文字形式展示");
         return;
       }
 

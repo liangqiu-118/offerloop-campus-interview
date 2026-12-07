@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { TRACK_PRESETS, demoInterviewTurn } from "../src/data/presets";
 import { TRACK_DEFAULT_COMPANIES } from "../src/data/company-profiles";
+import { buildJudgeShowcaseState } from "../src/data/showcase-snapshot";
 import {
   BREATH_GUIDE_TEXT,
   VOICE_PROFILES,
@@ -80,6 +81,14 @@ async function main() {
         companyProfile,
       });
       addJob(persona, closing.reply);
+    }
+  }
+
+  // 4. ByteDance 2-round judge showcase messages so clicking "重听" works 100% offline on GitHub Pages
+  const showcase = buildJudgeShowcaseState();
+  for (const msg of showcase.interviewMessages) {
+    if (msg.role === "interviewer") {
+      addJob(showcase.persona, msg.content);
     }
   }
 
